@@ -707,6 +707,19 @@ def _resolve_extra_headers(server) -> dict:
     return result
 
 
+def _is_initialize_request(body: bytes | None) -> bool:
+    """True when a JSON-RPC body (single or batch) contains an MCP initialize request."""
+    if not body:
+        return False
+    import json as _json
+    try:
+        payload = _json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    items = payload if isinstance(payload, list) else [payload]
+    return any(isinstance(item, dict) and item.get("method") == "initialize" for item in items)
+
+
 async def _proxy_remote(server, request, path, auth_header_name=None, auth_header_value=None, body=None, conn=None):
     import httpx
  
@@ -750,15 +763,22 @@ async def _proxy_remote(server, request, path, auth_header_name=None, auth_heade
  
     # Track mcp-session-id per server+user for stateful MCP servers (Notion etc)
     session_key = f"{server.id}:{getattr(server, '_proxy_user_id', 0)}"
-    existing_session = _remote_sessions.get(session_key)
-    if existing_session:
-        headers["mcp-session-id"] = existing_session
 
     # Policy enforcement — same rules as container path
     if conn and request.method == "POST" and body:
         denied, body = await _check_policies(conn, server, request, body)
         if denied is not None:
             return denied
+
+    # An initialize always starts a fresh upstream session: forget the cached id and drop
+    # any session header the client sent, so a stale id is never forwarded.
+    if _is_initialize_request(body):
+        _remote_sessions.pop(session_key, None)
+        for _h in [k for k in headers if k.lower() == "mcp-session-id"]:
+            headers.pop(_h, None)
+    existing_session = _remote_sessions.get(session_key)
+    if existing_session:
+        headers["mcp-session-id"] = existing_session
 
     logger.info(f"_proxy_remote -> {request.method} {target} auth_keys={list(upstream_auth.keys())} body_len={len(body or b'')} session={existing_session or 'none'}")
     try:
@@ -773,6 +793,15 @@ async def _proxy_remote(server, request, path, auth_header_name=None, auth_heade
 
         # If server returns a session ID, store it for future requests
         new_session = resp.headers.get("mcp-session-id")
+        # A 404 for a request that carried a cached session id means the upstream no longer
+        # knows that session. Forget it and do not hand the dead id back to the client, so
+        # the client starts a new session with an initialize.
+        dead_session = False
+        if resp.status_code == 404 and existing_session:
+            logger.warning(f"_proxy_remote: 404 for cached session, dropping it for {session_key}")
+            _remote_sessions.pop(session_key, None)
+            new_session = None
+            dead_session = True
         if new_session:
             _remote_sessions[session_key] = new_session
             logger.info(f"_proxy_remote: stored session {new_session[:16]}... for {session_key}")
@@ -799,7 +828,7 @@ async def _proxy_remote(server, request, path, auth_header_name=None, auth_heade
         ct = resp.headers.get("content-type", "application/json")
         # Forward session ID back to MCP client
         extra = {}
-        if new_session or existing_session:
+        if not dead_session and (new_session or existing_session):
             sid = new_session or existing_session
             extra["mcp-session-id"] = sid
             extra["Mcp-Session-Id"] = sid
