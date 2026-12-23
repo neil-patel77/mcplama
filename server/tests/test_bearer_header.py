@@ -290,3 +290,94 @@ def test_test_connection_and_connect_send_the_same_value(upstream, proxy_capture
         asyncio.run(_call_test_connection(make_server("bearer", stored)))
         asyncio.run(_call_connect(make_server("bearer", stored), proxy_capture))
         assert mock.seen == [proxy_capture["value"]], stored
+
+
+# ── Ruling 2026-12-23 (QA FAIL 19:42Z): header name must not matter for bearer ──
+
+@pytest.mark.parametrize("header_name", [None, "", "X-Other", "Authorization"])
+def test_test_connection_shared_bearer_ignores_auth_header_name(header_name, upstream):
+    import asyncio
+    mock = upstream("Authorization", f"Bearer {UPSTREAM_VALUE}")
+    server = make_server("bearer", UPSTREAM_VALUE, header_name=header_name)
+
+    result = asyncio.run(_call_test_connection(server))
+
+    assert mock.seen == [f"Bearer {UPSTREAM_VALUE}"]
+    assert result["ok"] is True
+
+
+def test_test_connection_shared_bearer_padded_bare_value(upstream):
+    import asyncio
+    mock = upstream("Authorization", f"Bearer {UPSTREAM_VALUE}")
+    server = make_server("bearer", f"   {UPSTREAM_VALUE}   ")
+
+    result = asyncio.run(_call_test_connection(server))
+
+    assert mock.seen == [f"Bearer {UPSTREAM_VALUE}"]
+    assert result["ok"] is True
+
+
+@pytest.mark.parametrize("stored", ["", "   ", "\t \n", None])
+def test_test_connection_shared_bearer_empty_token_sends_no_authorization(stored, upstream):
+    import asyncio
+    from fastapi import HTTPException
+    mock = upstream("Authorization", f"Bearer {UPSTREAM_VALUE}")
+    server = make_server("bearer", stored)
+
+    with pytest.raises(HTTPException) as info:
+        asyncio.run(_call_test_connection(server))
+
+    assert mock.seen == [None]
+    assert info.value.status_code == 400
+    assert "needs credentials" in info.value.detail
+
+
+@pytest.mark.parametrize("header_name", [None, "", "X-Other"])
+def test_test_connection_shared_bearer_empty_token_ignores_header_name(header_name, upstream):
+    import asyncio
+    from fastapi import HTTPException
+    mock = upstream("Authorization", f"Bearer {UPSTREAM_VALUE}")
+    server = make_server("bearer", "   ", header_name=header_name)
+
+    with pytest.raises(HTTPException) as info:
+        asyncio.run(_call_test_connection(server))
+
+    assert mock.seen == [None]
+    assert "needs credentials" in info.value.detail
+
+
+@pytest.mark.parametrize("stored", BARE_CASES)
+def test_test_connection_per_user_prefixed_bearer_sends_one_bearer(stored, upstream, monkeypatch):
+    import asyncio
+    import app.services.token_store as token_store
+
+    stored_per_user = stored.replace(UPSTREAM_VALUE, USER_VALUE)
+
+    async def fake_get_token(_db, _server_id, _user_id):
+        return SimpleNamespace(access_token=stored_per_user)
+
+    monkeypatch.setattr(token_store, "get_token", fake_get_token)
+    mock = upstream("Authorization", f"Bearer {USER_VALUE}")
+    server = make_server("bearer", "unused-shared", auth_mode=AuthMode.per_user)
+
+    result = asyncio.run(_call_test_connection(server))
+
+    assert mock.seen == [f"Bearer {USER_VALUE}"]
+    assert result["ok"] is True
+
+
+def test_test_connection_per_user_whitespace_token_reports_credentials_required(upstream, monkeypatch):
+    import asyncio
+    import app.services.token_store as token_store
+
+    async def fake_get_token(_db, _server_id, _user_id):
+        return SimpleNamespace(access_token="   ")
+
+    monkeypatch.setattr(token_store, "get_token", fake_get_token)
+    mock = upstream("Authorization", f"Bearer {USER_VALUE}")
+    server = make_server("bearer", "unused-shared", auth_mode=AuthMode.per_user)
+
+    result = asyncio.run(_call_test_connection(server))
+
+    assert mock.seen == []
+    assert result["status"] == "credentials_required"

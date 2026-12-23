@@ -619,6 +619,8 @@ async def test_connection(server_id: int, db: AsyncSession = Depends(get_db), us
         start = time.monotonic()
         try:
             auth_headers = {"Content-Type": "application/json"}
+            # False only for a shared bearer server whose saved token is empty or whitespace.
+            shared_token_present = True
 
             if server.remote_auth == "oauth":
                 from app.api.v1.endpoints.oauth import get_valid_oauth_token
@@ -640,7 +642,10 @@ async def test_connection(server_id: int, db: AsyncSession = Depends(get_db), us
                     }
             elif server.remote_auth in ("bearer", "header") and server.auth_mode.value == "per_user":
                 stored = await get_token(db, server.id, user.id)
-                if stored and stored.access_token:
+                # A bearer token that is only whitespace counts as no token (ruling 2026-12-23).
+                if stored and stored.access_token and (
+                    server.remote_auth != "bearer" or stored.access_token.strip()
+                ):
                     header_name = "Authorization" if server.remote_auth == "bearer" else server.auth_header_name
                     header_value = bearer_header_value(stored.access_token) if server.remote_auth == "bearer" else stored.access_token
                     auth_headers[header_name] = header_value
@@ -652,16 +657,24 @@ async def test_connection(server_id: int, db: AsyncSession = Depends(get_db), us
                         "tools": [],
                         "latency_ms": int((time.monotonic() - start) * 1000),
                     }
+            elif server.remote_auth == "bearer" and server.auth_header_value:
+                from app.core.encryption import decrypt as _decrypt_auth_header
+                _auth_plain = _decrypt_auth_header(
+                    server.auth_header_value, f"server:{server.id}:auth_header_value"
+                )
+                # Ruling 2026-12-23: a bearer server always uses the Authorization header on
+                # both paths, whatever auth_header_name holds. An empty or whitespace-only
+                # token sends no header and keeps the needs-credentials message.
+                if _auth_plain and _auth_plain.strip():
+                    auth_headers["Authorization"] = bearer_header_value(_auth_plain)
+                else:
+                    shared_token_present = False
             elif server.auth_header_name and server.auth_header_value:
                 from app.core.encryption import decrypt as _decrypt_auth_header
                 _auth_plain = _decrypt_auth_header(
                     server.auth_header_value, f"server:{server.id}:auth_header_value"
                 )
-                if server.remote_auth == "bearer":
-                    # Same header and value as /connect: the Authorization header, one Bearer prefix.
-                    auth_headers["Authorization"] = bearer_header_value(_auth_plain)
-                else:
-                    auth_headers[server.auth_header_name] = _auth_plain
+                auth_headers[server.auth_header_name] = _auth_plain
 
             if server.remote_headers:
                 import logging as _logging
@@ -696,7 +709,7 @@ async def test_connection(server_id: int, db: AsyncSession = Depends(get_db), us
             if resp.status_code == 401:
                 if server.remote_auth == "oauth":
                     raise HTTPException(400, "OAuth token rejected — your session may have expired. Go to Connect tab and re-authenticate.")
-                if not server.auth_header_value:
+                if not server.auth_header_value or not shared_token_present:
                     raise HTTPException(400, "Authentication required — this server needs credentials. Edit the server and set the authentication type and token.")
                 raise HTTPException(400, "Authentication failed (401) — your token may be expired or invalid. Update credentials in server settings.")
             if resp.status_code == 403:
