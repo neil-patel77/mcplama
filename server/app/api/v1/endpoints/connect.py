@@ -23,6 +23,7 @@ from app.services import stdio_bridge as bridge
 from app.services.token_store import get_token, get_credentials
 from app.core.encryption import decrypt_dict, decrypt
 from app.core.ssrf import validate_remote_url
+from app.core.bearer import bearer_header_value
 
 import logging
 logger = logging.getLogger(__name__)
@@ -375,10 +376,10 @@ async def _handle(token: str, request: Request, path: str = ""):
                         })
                     user_token = stored.access_token
                 if user_token is not None:
-                    auth_header_value = f"Bearer {user_token}"
+                    auth_header_value = bearer_header_value(user_token)
                 else:
                     _hdr_ctx = f"server:{server.id}:auth_header_value"
-                    auth_header_value = f"Bearer {decrypt(server.auth_header_value, _hdr_ctx) if server.auth_header_value else ''}"
+                    auth_header_value = bearer_header_value(decrypt(server.auth_header_value, _hdr_ctx) if server.auth_header_value else "")
 
             elif remote_auth == "header":
                 auth_header_name = server.auth_header_name
@@ -741,7 +742,7 @@ async def _proxy_remote(server, request, path, auth_header_name=None, auth_heade
             upstream_auth["Authorization"] = f"Bearer {stored.access_token}"
         elif str(server.remote_auth).endswith("bearer"):
             _hdr_ctx = f"server:{server.id}:auth_header_value"
-            upstream_auth["Authorization"] = f"Bearer {decrypt(server.auth_header_value, _hdr_ctx) if server.auth_header_value else ''}"
+            upstream_auth["Authorization"] = bearer_header_value(decrypt(server.auth_header_value, _hdr_ctx) if server.auth_header_value else "")
         elif str(server.remote_auth).endswith("header") and server.auth_header_name:
             _hdr_ctx = f"server:{server.id}:auth_header_value"
             upstream_auth[server.auth_header_name] = decrypt(server.auth_header_value, _hdr_ctx) if server.auth_header_value else ""

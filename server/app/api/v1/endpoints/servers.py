@@ -607,6 +607,7 @@ async def test_connection(server_id: int, db: AsyncSession = Depends(get_db), us
     from app.services.token_store import get_token, get_credentials
     from app.core.encryption import decrypt_dict
     from app.services.binary_detect import detect_missing_package
+    from app.core.bearer import bearer_header_value
 
     result = await db.execute(select(Server).where(Server.id == server_id))
     server = result.scalar_one_or_none()
@@ -641,7 +642,7 @@ async def test_connection(server_id: int, db: AsyncSession = Depends(get_db), us
                 stored = await get_token(db, server.id, user.id)
                 if stored and stored.access_token:
                     header_name = "Authorization" if server.remote_auth == "bearer" else server.auth_header_name
-                    header_value = f"Bearer {stored.access_token}" if server.remote_auth == "bearer" else stored.access_token
+                    header_value = bearer_header_value(stored.access_token) if server.remote_auth == "bearer" else stored.access_token
                     auth_headers[header_name] = header_value
                 else:
                     return {
@@ -653,9 +654,14 @@ async def test_connection(server_id: int, db: AsyncSession = Depends(get_db), us
                     }
             elif server.auth_header_name and server.auth_header_value:
                 from app.core.encryption import decrypt as _decrypt_auth_header
-                auth_headers[server.auth_header_name] = _decrypt_auth_header(
+                _auth_plain = _decrypt_auth_header(
                     server.auth_header_value, f"server:{server.id}:auth_header_value"
                 )
+                if server.remote_auth == "bearer":
+                    # Same header and value as /connect: the Authorization header, one Bearer prefix.
+                    auth_headers["Authorization"] = bearer_header_value(_auth_plain)
+                else:
+                    auth_headers[server.auth_header_name] = _auth_plain
 
             if server.remote_headers:
                 import logging as _logging
