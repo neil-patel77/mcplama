@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     # Comma-separated exact hostnames/IPs allowed for trusted internal webhooks.
     # Empty by default; all private webhook destinations remain blocked.
     ALLOWED_PRIVATE_WEBHOOK_HOSTS: str = ""
+    # Comma-separated exact hostnames/IPs that a REMOTE MCP server URL may use even when it resolves
+    # to a private address (server create/update, proxy, OAuth discovery). Empty by default: every
+    # private, loopback and link-local target stays blocked. Exact entries only, never a subnet.
+    ALLOWED_PRIVATE_REMOTE_HOSTS: str = ""
     # Community edition caps. ClassVar, not a pydantic field — deliberately NOT
     # environment-configurable, so a self-hosted deployment can't lift them by
     # passing -e MAX_USERS=0. <= 0 means unlimited (used by the Enterprise build).
@@ -46,6 +50,10 @@ class Settings(BaseSettings):
     @property
     def allowed_private_webhook_hosts(self) -> set[str]:
         return {h.strip().lower() for h in self.ALLOWED_PRIVATE_WEBHOOK_HOSTS.split(",") if h.strip()}
+
+    @property
+    def allowed_private_remote_hosts(self) -> set[str]:
+        return {h.strip().lower() for h in self.ALLOWED_PRIVATE_REMOTE_HOSTS.split(",") if h.strip()}
 
     class Config:
         env_file = ".env"

@@ -338,7 +338,7 @@ async def create_server(data: ServerCreate, db: AsyncSession = Depends(get_db), 
         if server_count >= settings.MAX_SERVERS:
             raise HTTPException(403, f"Community edition is limited to {settings.MAX_SERVERS} servers. Upgrade to Enterprise for more.")
     if data.runtime == "remote" and data.url:
-        await _validate_remote_url(data.url)
+        await _validate_remote_url(data.url, allowed_private_hosts=settings.allowed_private_remote_hosts)
     slug = slugify(data.name)
     existing = await db.execute(select(Server).where(Server.slug == slug))
     if existing.scalar_one_or_none():
@@ -432,7 +432,7 @@ async def _pull_image_bg(server_id: int, runtime: str, docker_image: str, packag
 @router.patch("/{server_id}", response_model=ServerOut)
 async def update_server(server_id: int, data: ServerUpdate, db: AsyncSession = Depends(get_db), user: User = Depends(require_admin)):
     if data.url:
-        await _validate_remote_url(data.url)
+        await _validate_remote_url(data.url, allowed_private_hosts=settings.allowed_private_remote_hosts)
     from app.core.encryption import encrypt_dict, encrypt, decrypt_dict
     result = await db.execute(select(Server).where(Server.id == server_id))
     server = result.scalar_one_or_none()

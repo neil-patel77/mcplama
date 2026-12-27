@@ -29,6 +29,8 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, delete
 
+from app.core.config import settings
+
 logger = logging.getLogger(__name__)
 
 # ── In-memory store for discovered OAuth metadata per MCP server URL ──────────
@@ -58,7 +60,7 @@ async def discover_oauth_for_mcp(mcp_url: str) -> Optional[dict]:
     # and it is the one place we follow redirects, which would otherwise let a
     # public hostname bounce us onto an internal address.
     from app.core.ssrf import validate_remote_url
-    await validate_remote_url(mcp_url)
+    await validate_remote_url(mcp_url, allowed_private_hosts=settings.allowed_private_remote_hosts)
 
     base = mcp_url.rstrip("/")
     parsed = urlparse(base)
@@ -74,7 +76,7 @@ async def discover_oauth_for_mcp(mcp_url: str) -> Optional[dict]:
         if response.is_redirect:
             location = response.headers.get("location")
             if location:
-                await validate_remote_url(str(response.url.join(location)))
+                await validate_remote_url(str(response.url.join(location)), allowed_private_hosts=settings.allowed_private_remote_hosts)
 
     try:
         async with httpx.AsyncClient(
@@ -137,7 +139,7 @@ async def discover_oauth_for_mcp(mcp_url: str) -> Optional[dict]:
             # them now so a hostile metadata doc can't point them at our LAN.
             for endpoint_key in ("authorization_endpoint", "token_endpoint", "registration_endpoint"):
                 if as_meta.get(endpoint_key):
-                    await validate_remote_url(as_meta[endpoint_key])
+                    await validate_remote_url(as_meta[endpoint_key], allowed_private_hosts=settings.allowed_private_remote_hosts)
 
             result = {
                 "authorization_endpoint": as_meta.get("authorization_endpoint"),
@@ -186,7 +188,7 @@ async def discover_from_401(mcp_url: str, www_authenticate: str) -> Optional[dic
         try:
             # This URL comes out of the upstream server's own 401 header, so it
             # is not ours to trust — resolve and screen it before fetching.
-            await validate_remote_url(resource_meta_url)
+            await validate_remote_url(resource_meta_url, allowed_private_hosts=settings.allowed_private_remote_hosts)
             async with httpx.AsyncClient(timeout=10) as client:
                 r = await client.get(resource_meta_url)
                 if r.status_code == 200:

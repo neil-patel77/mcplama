@@ -749,7 +749,7 @@ async def _proxy_remote(server, request, path, auth_header_name=None, auth_heade
  
     # Re-validate at request time — DNS can resolve differently than it did
     # when the server was created/updated (DNS rebinding / TOCTOU).
-    await validate_remote_url(server.url)
+    await validate_remote_url(server.url, allowed_private_hosts=settings.allowed_private_remote_hosts)
 
     target = (server.url or "").rstrip("/")
     if path:
