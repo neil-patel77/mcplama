@@ -292,123 +292,123 @@ async def _handle(token: str, request: Request, path: str = ""):
     # (handled downstream in proxy, but we flag it clearly)
     # ─────────────────────────────────────────────────────────────────────────
 
-        if server.runtime == Runtime.remote:
-            auth_header_name = None
-            auth_header_value = None
+    if server.runtime == Runtime.remote:
+        auth_header_name = None
+        auth_header_value = None
  
-            remote_auth = str(server.remote_auth).split(".")[-1]  # handle enum or string
+        remote_auth = str(server.remote_auth).split(".")[-1]  # handle enum or string
  
-            if remote_auth == "oauth":
-                from app.services.mcp_client_oauth import (
-                    get_upstream_token, discover_oauth_for_mcp
-                )
-                async with AsyncSessionLocal() as _db:
-                    upstream_token = await get_upstream_token(_db, server.id, conn.user_id)
-                    if not upstream_token:
-                        # Also check the manual/REST-OAuth token store — a
-                        # token obtained via /oauth/{id}/authorize (manual
-                        # Client ID+Secret, used when the upstream server
-                        # doesn't support RFC 9728/DCR, e.g. GitHub) lives
-                        # there, not in the mcp_upstream store above.
-                        uid = conn.user_id if str(server.auth_mode).endswith("per_user") else None
-                        stored = await get_token(_db, server.id, uid)
-                        if stored and stored.access_token:
-                            if not stored.expires_at or stored.expires_at > datetime.utcnow():
-                                upstream_token = decrypt(stored.access_token)
+        if remote_auth == "oauth":
+            from app.services.mcp_client_oauth import (
+                get_upstream_token, discover_oauth_for_mcp
+            )
+            async with AsyncSessionLocal() as _db:
+                upstream_token = await get_upstream_token(_db, server.id, conn.user_id)
+                if not upstream_token:
+                    # Also check the manual/REST-OAuth token store — a
+                    # token obtained via /oauth/{id}/authorize (manual
+                    # Client ID+Secret, used when the upstream server
+                    # doesn't support RFC 9728/DCR, e.g. GitHub) lives
+                    # there, not in the mcp_upstream store above.
+                    uid = conn.user_id if str(server.auth_mode).endswith("per_user") else None
+                    stored = await get_token(_db, server.id, uid)
+                    if stored and stored.access_token:
+                        if not stored.expires_at or stored.expires_at > datetime.utcnow():
+                            upstream_token = decrypt(stored.access_token)
 
-                if upstream_token:
-                    auth_header_name = "Authorization"
-                    auth_header_value = f"Bearer {upstream_token}"
-                else:
-                    # No token yet — check if the remote MCP server supports
-                    # OAuth discovery (RFC 9728). If so, redirect through
-                    # MCPlama's mcp-authorize flow. Otherwise, if manual
-                    # Client ID/Secret + endpoints are configured, use the
-                    # REST-style manual OAuth flow instead. Only as a last
-                    # resort fall back to configured bearer/header auth.
-                    mcp_url = (server.url or "").rstrip("/")
-                    oauth_meta = await discover_oauth_for_mcp(mcp_url) if mcp_url else None
-                    gateway_url = settings.GATEWAY_URL.rstrip("/")
-
-                    if oauth_meta:
-                        reauth_url = f"{gateway_url}/api/v1/oauth/{server.id}/mcp-authorize"
-                    elif server.oauth_auth_url and server.oauth_client_id:
-                        reauth_url = f"{gateway_url}/api/v1/oauth/{server.id}/authorize"
-                    else:
-                        reauth_url = None
-
-                    if reauth_url:
-                        # Remote MCP server uses its own OAuth — user must authorize
-                        from fastapi.responses import JSONResponse
-                        return JSONResponse(
-                            status_code=401,
-                            content={
-                                "error": "upstream_auth_required",
-                                "error_description": (
-                                    f"Authorization required with {server.name}. "
-                                    f"Please open this URL in your browser: {reauth_url}"
-                                ),
-                                "reauth_url": reauth_url,
-                            },
-                            headers={
-                                "WWW-Authenticate": (
-                                    f'Bearer error="upstream_auth_required", '
-                                    f'reauth_url="{reauth_url}"'
-                                ),
-                            }
-                        )
-                    else:
-                        # No MCP OAuth discovery and no manual config — use
-                        # configured credentials
-                        auth_header_name = server.auth_header_name
-                        auth_header_value = decrypt(server.auth_header_value, f"server:{server.id}:auth_header_value") if server.auth_header_value else None
-
-            elif remote_auth == "bearer":
+            if upstream_token:
                 auth_header_name = "Authorization"
-                user_token = None
-                if str(server.auth_mode).endswith("per_user"):
-                    async with AsyncSessionLocal() as _db:
-                        stored = await get_token(_db, server.id, conn.user_id)
-                    if not (stored and stored.access_token):
-                        raise HTTPException(503, {
-                            "code": "NOT_CONFIGURED",
-                            "message": f"No personal credentials configured for {server.name}. Add them in your MCPlama portal.",
-                        })
-                    user_token = stored.access_token
-                if user_token is not None:
-                    auth_header_value = bearer_header_value(user_token)
-                else:
-                    _hdr_ctx = f"server:{server.id}:auth_header_value"
-                    auth_header_value = bearer_header_value(decrypt(server.auth_header_value, _hdr_ctx) if server.auth_header_value else "")
+                auth_header_value = f"Bearer {upstream_token}"
+            else:
+                # No token yet — check if the remote MCP server supports
+                # OAuth discovery (RFC 9728). If so, redirect through
+                # MCPlama's mcp-authorize flow. Otherwise, if manual
+                # Client ID/Secret + endpoints are configured, use the
+                # REST-style manual OAuth flow instead. Only as a last
+                # resort fall back to configured bearer/header auth.
+                mcp_url = (server.url or "").rstrip("/")
+                oauth_meta = await discover_oauth_for_mcp(mcp_url) if mcp_url else None
+                gateway_url = settings.GATEWAY_URL.rstrip("/")
 
-            elif remote_auth == "header":
-                auth_header_name = server.auth_header_name
-                user_token = None
-                if str(server.auth_mode).endswith("per_user"):
-                    async with AsyncSessionLocal() as _db:
-                        stored = await get_token(_db, server.id, conn.user_id)
-                    if not (stored and stored.access_token):
-                        raise HTTPException(503, {
-                            "code": "NOT_CONFIGURED",
-                            "message": f"No personal credentials configured for {server.name}. Add them in your MCPlama portal.",
-                        })
-                    user_token = stored.access_token
-                if user_token is not None:
-                    auth_header_value = user_token
+                if oauth_meta:
+                    reauth_url = f"{gateway_url}/api/v1/oauth/{server.id}/mcp-authorize"
+                elif server.oauth_auth_url and server.oauth_client_id:
+                    reauth_url = f"{gateway_url}/api/v1/oauth/{server.id}/authorize"
                 else:
+                    reauth_url = None
+
+                if reauth_url:
+                    # Remote MCP server uses its own OAuth — user must authorize
+                    from fastapi.responses import JSONResponse
+                    return JSONResponse(
+                        status_code=401,
+                        content={
+                            "error": "upstream_auth_required",
+                            "error_description": (
+                                f"Authorization required with {server.name}. "
+                                f"Please open this URL in your browser: {reauth_url}"
+                            ),
+                            "reauth_url": reauth_url,
+                        },
+                        headers={
+                            "WWW-Authenticate": (
+                                f'Bearer error="upstream_auth_required", '
+                                f'reauth_url="{reauth_url}"'
+                            ),
+                        }
+                    )
+                else:
+                    # No MCP OAuth discovery and no manual config — use
+                    # configured credentials
+                    auth_header_name = server.auth_header_name
                     auth_header_value = decrypt(server.auth_header_value, f"server:{server.id}:auth_header_value") if server.auth_header_value else None
 
-            # else: none — no auth header
+        elif remote_auth == "bearer":
+            auth_header_name = "Authorization"
+            user_token = None
+            if str(server.auth_mode).endswith("per_user"):
+                async with AsyncSessionLocal() as _db:
+                    stored = await get_token(_db, server.id, conn.user_id)
+                if not (stored and stored.access_token):
+                    raise HTTPException(503, {
+                        "code": "NOT_CONFIGURED",
+                        "message": f"No personal credentials configured for {server.name}. Add them in your MCPlama portal.",
+                    })
+                user_token = stored.access_token
+            if user_token is not None:
+                auth_header_value = bearer_header_value(user_token)
+            else:
+                _hdr_ctx = f"server:{server.id}:auth_header_value"
+                auth_header_value = bearer_header_value(decrypt(server.auth_header_value, _hdr_ctx) if server.auth_header_value else "")
+
+        elif remote_auth == "header":
+            auth_header_name = server.auth_header_name
+            user_token = None
+            if str(server.auth_mode).endswith("per_user"):
+                async with AsyncSessionLocal() as _db:
+                    stored = await get_token(_db, server.id, conn.user_id)
+                if not (stored and stored.access_token):
+                    raise HTTPException(503, {
+                        "code": "NOT_CONFIGURED",
+                        "message": f"No personal credentials configured for {server.name}. Add them in your MCPlama portal.",
+                    })
+                user_token = stored.access_token
+            if user_token is not None:
+                auth_header_value = user_token
+            else:
+                auth_header_value = decrypt(server.auth_header_value, f"server:{server.id}:auth_header_value") if server.auth_header_value else None
+
+        # else: none — no auth header
  
-            _remote_body = await request.body()
-            server._proxy_user_id = conn.user_id  # pass user_id for session tracking
-            return await _proxy_remote(
-                server, request, path,
-                auth_header_name=auth_header_name,
-                auth_header_value=auth_header_value,
-                body=_remote_body,
-                conn=conn,
-            )
+        _remote_body = await request.body()
+        server._proxy_user_id = conn.user_id  # pass user_id for session tracking
+        return await _proxy_remote(
+            server, request, path,
+            auth_header_name=auth_header_name,
+            auth_header_value=auth_header_value,
+            body=_remote_body,
+            conn=conn,
+        )
 
     # For no-auth servers, use shared container (one per server, not per user)
     effective_auth_mode = server.auth_mode.value
