@@ -90,7 +90,7 @@ def proxy(payload, client_session=None):
 def _isolate(monkeypatch):
     connect._remote_sessions.clear()
 
-    async def no_dns_check(url):
+    async def no_dns_check(url, **kwargs):
         return None
 
     monkeypatch.setattr(connect, "validate_remote_url", no_dns_check)
